@@ -457,65 +457,65 @@ class Simulator:
               f"Num GPU blocks: {self.args.simulator_num_gpu_blocks} | "
               f"Eviction policy: {self.args.eviction_policy}")
 
-        hit_rates = list(
-            self.output_simulator.request_id_2_hit_rate_map.values())
-        if hit_rates:
-            summary["hit_rate_summary"] = {
-                "total_requests":
-                len(hit_rates),
-                "average_hit_rate":
-                float(np.mean(hit_rates)),
-                "min_hit_rate":
-                float(min(hit_rates)),
-                "max_hit_rate":
-                float(max(hit_rates)),
-                "std_dev_hit_rate":
-                float(np.std(hit_rates)),
-                "global_hit_tokens_num":
-                self.output_simulator.global_hit_tokens_num,
-                "global_tokens":
-                self.output_simulator.global_tokens,
-                "global_hit_rate":
-                self.output_simulator.global_hit_tokens_num /
-                self.output_simulator.global_tokens
-            }
-            if GLOBAL_SIMULATOR_CONFIG.enable_lmcache:
-                summary["hit_rate_summary"][
-                    "lmcache_hit_token"] = self.output_simulator.lmcache_hit_token
-                summary["hit_rate_summary"][
-                    "lmcache_hit_rate"] = self.output_simulator.lmcache_hit_token / self.output_simulator.global_tokens
-            print(
-                f"[HitRateSummary] Total: {summary['hit_rate_summary']['total_requests']} "
-                f"| Avg: {summary['hit_rate_summary']['average_hit_rate']:.4f} "
-                f"| Min: {summary['hit_rate_summary']['min_hit_rate']:.4f} "
-                f"| Max: {summary['hit_rate_summary']['max_hit_rate']:.4f} "
-                f"| Std: {summary['hit_rate_summary']['std_dev_hit_rate']:.4f}"
-            )
-            print(
-                f"[GlobalHitStats] HitTokens: {summary['hit_rate_summary']['global_hit_tokens_num']} "
-                f"| TotalTokens: {summary['hit_rate_summary']['global_tokens']} "
-                f"| GlobalHitRate: {summary['hit_rate_summary']['global_hit_rate']:.4f}"
-            )
-            plot_hit_rates(hit_rates, output_dir=output_dir)
+        # hit_rates = list(
+        #     self.output_simulator.request_id_2_hit_rate_map.values())
+        # if hit_rates:
+        #     summary["hit_rate_summary"] = {
+        #         "total_requests":
+        #         len(hit_rates),
+        #         "average_hit_rate":
+        #         float(np.mean(hit_rates)),
+        #         "min_hit_rate":
+        #         float(min(hit_rates)),
+        #         "max_hit_rate":
+        #         float(max(hit_rates)),
+        #         "std_dev_hit_rate":
+        #         float(np.std(hit_rates)),
+        #         "global_hit_tokens_num":
+        #         self.output_simulator.global_hit_tokens_num,
+        #         "global_tokens":
+        #         self.output_simulator.global_tokens,
+        #         "global_hit_rate":
+        #         self.output_simulator.global_hit_tokens_num /
+        #         self.output_simulator.global_tokens
+        #     }
+        #     if GLOBAL_SIMULATOR_CONFIG.enable_lmcache:
+        #         summary["hit_rate_summary"][
+        #             "lmcache_hit_token"] = self.output_simulator.lmcache_hit_token
+        #         summary["hit_rate_summary"][
+        #             "lmcache_hit_rate"] = self.output_simulator.lmcache_hit_token / self.output_simulator.global_tokens
+        #     print(
+        #         f"[HitRateSummary] Total: {summary['hit_rate_summary']['total_requests']} "
+        #         f"| Avg: {summary['hit_rate_summary']['average_hit_rate']:.4f} "
+        #         f"| Min: {summary['hit_rate_summary']['min_hit_rate']:.4f} "
+        #         f"| Max: {summary['hit_rate_summary']['max_hit_rate']:.4f} "
+        #         f"| Std: {summary['hit_rate_summary']['std_dev_hit_rate']:.4f}"
+        #     )
+        #     print(
+        #         f"[GlobalHitStats] HitTokens: {summary['hit_rate_summary']['global_hit_tokens_num']} "
+        #         f"| TotalTokens: {summary['hit_rate_summary']['global_tokens']} "
+        #         f"| GlobalHitRate: {summary['hit_rate_summary']['global_hit_rate']:.4f}"
+        #     )
+        #     plot_hit_rates(hit_rates, output_dir=output_dir)
 
-        if GLOBAL_SIMULATOR_CONFIG.enable_block_hit_track:
-            block_id_2_count = self.output_simulator.block_id_2_count
-            block_id_2_token_ids = self.output_simulator.block_id_2_token_ids
-            if block_id_2_count:
-                max_hit_count = max(block_id_2_count.values())
-                max_hit_block_ids = [
-                    bid for bid, count in block_id_2_count.items()
-                    if count == max_hit_count
-                ]
-            else:
-                max_hit_count = 0
-                max_hit_block_ids = []
-            summary["block_hit_analysis"] = {
-                "max_block_hit_count": max_hit_count,
-                "block_ids_with_max_hits": max_hit_block_ids,
-                "num_blocks_with_max_hits": len(max_hit_block_ids),
-            }
-            plot_block_hit_cdf(block_id_2_count, output_dir=output_dir)
+        # if GLOBAL_SIMULATOR_CONFIG.enable_block_hit_track:
+        #     block_id_2_count = self.output_simulator.block_id_2_count
+        #     block_id_2_token_ids = self.output_simulator.block_id_2_token_ids
+        #     if block_id_2_count:
+        #         max_hit_count = max(block_id_2_count.values())
+        #         max_hit_block_ids = [
+        #             bid for bid, count in block_id_2_count.items()
+        #             if count == max_hit_count
+        #         ]
+        #     else:
+        #         max_hit_count = 0
+        #         max_hit_block_ids = []
+        #     summary["block_hit_analysis"] = {
+        #         "max_block_hit_count": max_hit_count,
+        #         "block_ids_with_max_hits": max_hit_block_ids,
+        #         "num_blocks_with_max_hits": len(max_hit_block_ids),
+        #     }
+        #     plot_block_hit_cdf(block_id_2_count, output_dir=output_dir)
         if GLOBAL_SIMULATOR_CONFIG.disable_simulation:
             ids = np.array(list(self.collected_qttft.keys()))
             qttfts = np.array(list(self.collected_qttft.values()),
