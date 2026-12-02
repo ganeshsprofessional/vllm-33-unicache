@@ -228,7 +228,8 @@ async def main(task_config_path: str):
         task_configs = yaml.safe_load(f)["tasks"]
 
     engine_args = AsyncEngineArgs(
-        model="google/gemma-4-E2B-it",
+        model="facebook/opt-125m",
+        # model="google/gemma-4-E2B-it",
         max_model_len=2**9,
         enforce_eager=True,
         max_num_seqs=4,
