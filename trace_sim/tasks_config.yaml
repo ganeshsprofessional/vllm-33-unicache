@@ -1,7 +1,7 @@
 tasks:
   - name: Tiny-Multi-Turn
     task_id: 0
-    data_path: ./tiny_trace.jsonl
+    data_path: ./trace_sim/tiny_trace.jsonl
     lambda_rate: 2
     mu: 0
     sigma: 0
