@@ -19,11 +19,12 @@ final unless the user reopens it.
 | D1 | **The simulator drives an in-process `LLMEngine` in lock-step.** `AsyncLLM` is not used by the simulator. | "`AsyncLLM` (multiprocess) primary" | In simulation there is no compute to overlap, so multiprocessing buys nothing. It costs a cross-process clock, a step barrier with a race (see §9), ZMQ serialisation every step, and a debugger that cannot see the `BlockPool`. Lock-step is Algorithm 3 by construction. The code under test (`EngineCore` → `Scheduler` → `KVCacheManager` → `BlockPool`) is identical either way. `AsyncLLM` stays a study topic for goal 1 (doc 01). |
 | D2 | **Model-free execution:** a `SimExecutor` (subclass of the abstract `Executor`) with an in-process `SimWorker` that has **no model, no torch tensors, no KV memory**. | `UniProcExecutor` subclass running a real worker with a dummy 1-layer model | v0 did the same ("no model is initialized during the simulation"; `UniCache/vllm/engine/llm_engine.py:288-291`). It removes model loading, warm-up/compile, KV allocation (gigabytes at 100k blocks) and the CPU attention backend's block-size limits (`vllm/v1/attention/backends/cpu_attn.py:64-65`). It works because `Executor` forwards every start-up call through `collective_rpc` (`vllm/v1/executor/abstract.py:132-216`, `:396-399`). **S0 is a time-boxed spike to prove it** (§7). |
 | D3 | **Mode B (real sampler + `trace_decode_token_ids`) is dropped** from M2. Fidelity is argued by construction plus tests (§6). | "support both modes" | With dummy weights on CPU, mode B checks only plumbing, slowly. The only simulated parts are (a) the token stream, (b) the clock, (c) admission order. (a) and (c) are exact and tested; (b) is the paper's model by definition. |
-| D4 | **Defaults reproduce v0's setup**; v1-native behaviour sits behind flags. Block size 8, chunked prefill off, prefill time from the full prompt length, same arrival process and seeds. | open questions | Comparing with the paper and with v0 needs the same experimental conditions. Deviations are flags, not forks. |
+| D4 | **Defaults reproduce v0's setup**; v1-native behaviour sits behind flags. Block size **32** (see D10), chunked prefill off, prefill time from the full prompt length, same arrival process and seeds. | open questions | Comparing with the paper and with v0 needs the same experimental conditions. Deviations are flags, not forks. |
 | D5 | **Inputs are token IDs** (`prompt_token_ids`); no tokenizer is loaded (`skip_tokenizer_init=True`, `detokenize=False`). The model config comes from `UniCache/models/Llama-3.2-1B-Instruct` (config only). | text prompts with `opt-125m` | Hits must depend on the trace only. v1 rejects out-of-vocabulary IDs (`vllm/renderers/base.py:536-540`), so the config's vocabulary (128256, `UniCache/models/Llama-3.2-1B-Instruct/config.json:36`) must cover the Llama-3 trace IDs. |
 | D6 | **The trace schema and task config are v0's, unchanged.** One optional addition, `task_type`, is carried through to `extra_args` and not used by the simulator. | | The UniCache data and Hybrid mixes work as they are. |
 | D7 | **No `eval` of timing formulas.** Prefill: `a·BS^b·L^c` with numeric flags; decode: constant TPOT. | v0's `--simulator-ttft` string `eval` (`UniCache/vllm/simulator/simulator.py:284-289`) | Safe, typed and testable. Defaults are v0's numbers. |
 | D8 | **No edits under `vllm/`** for the simulator. | | Everything plugs in through public seams: `distributed_executor_backend`, `EngineArgs`, `SamplingParams.extra_args`. Upstream behaviour is untouched. |
+| D10 | **Block size is a multiple of 32; default 32.** `SimConfig` rejects anything else. | D4's block size 8 | User decision, 2026-12-03 (session 4). Deviates from v0's runs (`--block-size 8`, doc 02 §5): with the same token budget a block holds 4x the tokens, so hits are coarser (a prefix must share whole 32-token blocks) and absolute hit rates are not directly comparable with v0's. Record this in the report. |
 | D9 | New code in **`v1sim/`** with its own tests in `v1sim/tests/`. `trace_sim/` and `vllm/simulator/` are reference only. | | A clean start; nothing to stay compatible with. |
 
 ## 2. How v0 maps onto this design
@@ -133,11 +134,12 @@ needs at start-up (`vllm/v1/engine/core.py:297-411`, `:474`):
 | method | returns |
 |---|---|
 | `get_kv_cache_layer_configs()` | `{"model.layers.0.self_attn.attn": FullAttentionManager.layer_config(AttentionSpec(block_size=B, num_kv_heads=1, head_size=64, dtype=torch.bfloat16))}`. One layer is enough: hashing and the block pool do not depend on layer count. (`KVCacheLayerConfig`, `vllm/v1/kv_cache_interface.py:658`; `AttentionSpec` `:457`; `layer_config` `vllm/v1/core/single_type_kv_cache_manager.py:79`; test usage `tests/v1/core/utils.py:466-468`.) |
-| `get_supported_kv_cache_layouts()` | `[]` (workers that declare nothing do not vote: `vllm/v1/attention/backends/utils.py:312-327`) |
+| `get_supported_kv_cache_layouts()` | `["LBNHC"]`. **Corrected in S0:** an empty list fails the assertion at `vllm/v1/attention/backends/utils.py:337`; a worker with undeclared backends reports the default preference (`:230-234`, `:344-349`). The layout only shapes KV tensors, which do not exist here. |
 | `set_kv_cache_layout(name, interleave)` | no-op |
 | `determine_available_memory()` | a large byte count; the real budget comes from `num_gpu_blocks_override` (`vllm/v1/core/kv_cache_planning.py:1392-1407`) |
-| `initialize_from_config(kv_cache_config)` | store `num_blocks`; nothing else |
-| `compile_or_warm_up_model()` | `[]` |
+| `initialize_from_config(kv_cache_configs)` | receives the per-worker **list** (`vllm/v1/executor/abstract.py:132-134`); store `num_blocks` |
+| `compile_or_warm_up_model()` | one `CompilationTimes(0.0, 0.0)` (`vllm/v1/worker/worker_base.py:43`). **Corrected in S0:** the executor wraps it in a list and reads `.language_model` (`abstract.py:136-151`), so `[]` fails. |
+| `reset_mm_cache()` | no-op. **Found in S0:** `LLMEngine.__init__` calls it (`vllm/v1/engine/llm_engine.py:158`). |
 | `get_supported_tasks()` | `("generate",)` |
 | `check_health()`, `shutdown()` | no-op |
 | `take_draft_token_ids()` | `None` |
@@ -164,7 +166,15 @@ Any other method that S0 finds `EngineCore` calling is added here, with a
    Otherwise (a prefill chunk) emit `[]`. Taking `computed` from the scheduler
    on every step makes this correct after preemption and recompute too.
 5. Prefill classification for timing: a request is prefilling if
-   `scheduled > 1` or `computed < prompt_len`.
+   `scheduled > 1`, `computed < prompt_len`, or `computed < known - 1` (a
+   recompute after preemption). Its length for the `full` timing mode is
+   `known` (prompt plus tokens emitted so far), which equals `prompt_len`
+   except on a resume.
+   **Resume:** a preempted request is re-sent as `NewRequestData` with
+   `prefill_token_ids` = prompt + generated tokens
+   (`vllm/v1/core/sched/scheduler.py:1639-1646`). The worker keeps its state
+   until the request finishes and checks that
+   `len(prefill_token_ids) - prompt_len == emitted`.
 6. `dt = timing.step_time(...)`; `clock.advance(dt)`. On a request's first
    emitted token, record `first_token_time[req_id] = clock.now()`.
 7. Return `ModelRunnerOutput(req_ids=[...], sampled_token_ids=[[...], ...])`
@@ -201,16 +211,18 @@ Any other method that S0 finds `EngineCore` calling is added here, with a
 | `model` | `UniCache/models/Llama-3.2-1B-Instruct` | config only; see D5 |
 | `skip_tokenizer_init` | `True` | `vllm/engine/arg_utils.py:479` |
 | `distributed_executor_backend` | `SimExecutor` | |
-| `block_size` | `cfg.block_size` (default 8) | the `SimWorker` spec sets the same value |
-| `num_gpu_blocks_override` | `cfg.num_blocks` | the cache budget; one block is the null block (`kv_cache_planning.py:1410`) |
+| `block_size` | `cfg.block_size` (default 32, multiple of 32: D10) | the `SimWorker` spec sets the same value |
+| `num_gpu_blocks_override` | `cfg.num_blocks` | the cache budget; one block is the null block (`kv_cache_planning.py:1409-1418`) |
 | `enable_prefix_caching` | `True` | |
 | `enable_chunked_prefill` | `cfg.chunked_prefill` (default `False`) | off is supported: the scheduler stops instead of chunking (`vllm/v1/core/sched/scheduler.py:1410-1417`) |
-| `max_num_batched_tokens` | `max_model_len` when chunked prefill is off | otherwise long prompts can never be scheduled |
+| `max_num_batched_tokens` | the effective `max_model_len` when chunked prefill is off | otherwise long prompts can never be scheduled |
 | `max_num_seqs` | 32 (v0 runs) | |
-| `max_model_len` | 131072 (v0 runs) | |
+| `max_model_len` | `min(cfg.max_model_len, (num_blocks - 1) * block_size)`; `cfg` default 131072 (v0 runs) | **Found in S0:** the engine refuses to start unless one `max_model_len` request fits in the usable blocks (`vllm/v1/core/kv_cache_planning.py:1416-1431`). v0 did not check this. The driver rejects up front any trace request (prompt + response) longer than the effective value, with an error naming it, instead of dropping it. |
 | `async_scheduling` | `False` | keeps `step`, not `step_with_batch_queue` (`vllm/v1/engine/core.py:274-276`; `vllm/config/vllm.py:655-661`) |
 | `disable_log_stats` | `False` | so `PrefixCacheStats` are collected |
 | `enforce_eager` | `True` | nothing to compile |
+| `additional_config` | `{"v1sim": {"timing": {...}}}` | how the `SimWorker` gets the timing model from `VllmConfig` alone (`vllm/config/vllm.py:530`) |
+| `stat_loggers` (to `from_engine_args`) | a `PrefixStatsLogger` factory | sums `SchedulerStats.prefix_cache_stats` every step, for test 7 |
 
 ### 4.8 `v1sim/driver.py`: `Simulator` (Algorithm 3)
 
@@ -236,6 +248,12 @@ while workload.has_pending() or engine.has_unfinished_requests():
   `output_kind` `:390`, `FINAL_ONLY` `:214`, `extra_args` `:420`).
   `FINAL_ONLY` means one output per request, so there is no per-step
   frontend work.
+- **Request ids.** v1 appends 8 random characters to every request id
+  (`vllm/v1/engine/input_processor.py:392`), so the worker never sees
+  `id_{sid}_turn_{k}`. The driver puts the external id in
+  `extra_args["sim_request_id"]` and the worker keys its records by it.
+  The random part has no effect on scheduling or hashing; test 6 confirms
+  byte-identical output.
 - `add_request` takes `arrival_time` and `session_id`
   (`vllm/v1/engine/llm_engine.py:233-244`). Passing the virtual arrival time
   keeps `Request.arrival_time` (`vllm/v1/request.py:102`) on the virtual
@@ -255,8 +273,13 @@ prompt_len, response_len, cached_tokens, arrival, first_token, finish`.
   filled at `vllm/v1/engine/output_processor.py:286`). Cross-check it against
   the worker's `cached_at_admission`.
 - `first_token` comes from the worker; `QTTFT = first_token - arrival`.
-- v1 caps a hit at `num_tokens - 1` (`vllm/v1/core/kv_cache_manager.py:296`):
-  a fully cached prompt still recomputes one token.
+- v1 always recomputes the last token and hits are block-aligned, so a hit
+  is at most `floor((num_tokens - 1) / B) * B`
+  (`vllm/v1/core/kv_cache_manager.py:280-283`, `:294-295`). A 96-token prompt
+  that is fully cached at B = 32 hits 64 tokens (tested).
+- `num_cached_tokens` comes from the first prefill only
+  (`vllm/v1/engine/output_processor.py:279-286`, `:826-828`), so a resumed
+  request keeps the hit of its first admission; the worker records the same.
 
 Summary (`summary.json`, v0-like keys, `UniCache/vllm/simulator/simulator.py:445-481`):
 global hit rate `Σcached / Σprompt_len`, mean/min/max/std of per-request hit
@@ -266,10 +289,14 @@ wall-clock runtime, number of steps. Also write `args.json` and
 
 ### 4.10 `v1sim/run.py`: CLI
 
-`python -m v1sim.run --task-config PATH --num-blocks N [--block-size 8]
+`python -m v1sim.run --task-config PATH --num-blocks N [--block-size 32]
 [--max-num-seqs 32] [--max-model-len 131072] [--chunked-prefill]
 [--prefill-len full|scheduled] [--prefill-a 3.9e-05 --prefill-b 0.997
 --prefill-c 1.014] [--tpot 0.01] [--output-dir results/] [--model PATH]`.
+Added in session 5: `--run-dir DIR` (exact output directory) and
+`--step-log` (writes `steps.jsonl`). Companion commands: `python -m
+v1sim.sweep` (budget sweep and table) and `python -m v1sim.check RUN_DIR`
+(independent validator). Usage is in doc 06.
 Defaults are v0's (`UniCache/run_simulation.py:31-82`). The output directory
 is named `{num_blocks}_{policy}_{timestamp}` like v0
 (`UniCache/run_simulation.py:167-169`); the policy is `lru` for now.
@@ -279,7 +306,10 @@ is named `{num_blocks}_{policy}_{timestamp}` like v0
 - v1 may put decode and a new prefill in one step; v0 never does when
   chunked prefill is off. Step composition, and so the virtual times, can
   differ.
-- The hit cap at `num_tokens - 1` (§4.9). v0's equivalent is `UNVERIFIED`.
+- The hit cap at `floor((num_tokens - 1) / B) * B` (§4.9). v0's equivalent is
+  `UNVERIFIED`.
+- Block size 32 instead of v0's 8 (D10).
+- The engine's `max_model_len` is capped by the cache budget (§4.7).
 - v0 sends text and re-tokenises (`simulator.py:89`); we send the stored IDs.
   If the stored IDs and the re-tokenisation differ, hits differ.
 
@@ -289,7 +319,7 @@ is named `{num_blocks}_{policy}_{timestamp}` like v0
    (check `RequestOutput.outputs[0].token_ids`).
 2. **Golden hits with a known answer:** a hand-written 3-session fixture
    (shared system prompt, multi-turn growth, one unrelated session), block
-   size 8, a budget large enough that nothing is evicted. Assert per-request
+   size 32, a budget large enough that nothing is evicted. Assert per-request
    `cached_tokens` equal values computed by hand (block-aligned common
    prefix, capped at `prompt_len - 1`).
 3. **Eviction happens:** the same fixture with a tiny budget gives strictly
@@ -306,7 +336,7 @@ is named `{num_blocks}_{policy}_{timestamp}` like v0
 
 | Step | Work | Done when |
 |---|---|---|
-| **S0 spike (time-box ½ day)** | `SimWorker` + `SimExecutor` + `build_engine`; add one hand-made request; call `engine.step()` until it finishes | the engine starts with no model, `num_gpu_blocks` equals the override, block size 8 holds, and the request returns its tokens. Record every extra executor/worker method that had to be added. **Fallback if blocked:** subclass `UniProcExecutor` with `load_format="dummy"`, `hf_overrides={"num_hidden_layers": 1}`, override `execute_model` only; accept block size 16 or 32 if the CPU backend forces it. Write the outcome into this doc. |
+| **S0 spike (time-box ½ day)** | `SimWorker` + `SimExecutor` + `build_engine`; add one hand-made request; call `engine.step()` until it finishes | the engine starts with no model, `num_gpu_blocks` equals the override, block size 32 holds, and the request returns its tokens. Record every extra executor/worker method that had to be added. **Fallback if blocked:** subclass `UniProcExecutor` with `load_format="dummy"`, `hf_overrides={"num_hidden_layers": 1}`, override `execute_model` only; accept block size 16 or 32 if the CPU backend forces it. Write the outcome into this doc. |
 | S1 | `config.py`, `trace.py` + tests | demo JSONL and Hybrid config load |
 | S2 | `workload.py` + test 4 | |
 | S3 | `clock.py`, `timing.py` + test 5 | |
@@ -315,6 +345,36 @@ is named `{num_blocks}_{policy}_{timestamp}` like v0
 | S6 | budget sweep on the demo trace (e.g. 500 → 10000 blocks) | hit rate rises monotonically with budget (sanity check); numbers recorded in the roadmap |
 
 After S6 the simulator is "done" for M2. Next comes doc 04 (eviction).
+
+### 7.1 Outcome (session 4, 2026-12-03): S0-S6 done
+
+- **S0 succeeded; no fallback needed.** The engine starts in about 1 s with
+  no model, `num_gpu_blocks` equals the override, and block size 32 holds.
+  Extra worker methods and corrections: `reset_mm_cache`, a
+  `CompilationTimes` return, a non-empty layout list, a list argument to
+  `initialize_from_config` (all in §4.5). Engine-level findings: the
+  `max_model_len` cap (§4.7) and the request-id suffix (§4.8).
+- Tests: 24 pass in about 17 s (`python -m pytest v1sim/tests -q`). They
+  cover §6 tests 1-7 plus preemption/resume, the fully-cached cap, the
+  block-size rule and an oversize request.
+- The driver checks on every finished request that the replayed tokens equal
+  the trace and that the engine's `num_cached_tokens` equals the worker's
+  `cached_at_admission`.
+- **S6 sweep** on the demo trace (B = 32, defaults otherwise). The longest
+  request is 2335 tokens, so 74 blocks is the minimum budget.
+
+  | blocks | hit rate | preempted reqs | mean QTTFT (s) | virtual time (s) |
+  |---|---|---|---|---|
+  | 74 | 0.0785 | 34 | 11.85 | 137.7 |
+  | 100 | 0.1066 | 25 | 7.10 | 99.9 |
+  | 150 | 0.1369 | 25 | 3.36 | 68.6 |
+  | 200 | 0.2212 | 14 | 1.64 | 55.8 |
+  | 300 | 0.7554 | 10 | 0.229 | 42.3 |
+  | 500-10000 | 0.9198 | 0 | 0.0335 | 39.1 |
+
+  The hit rate rises monotonically and saturates at 500 blocks (16k tokens).
+  At 10000 blocks the engine's `PrefixCacheStats` equal the per-request sums
+  exactly (60326 queries, 55488 hits). Wall time is about 1-2 s per run.
 
 ## 8. Explicitly not in M2
 

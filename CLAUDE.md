@@ -23,8 +23,8 @@ the paper is ACM POMACS Vol 10(2), Article 54, 2026.
    `project_docs/01_v1_architecture.md`.
 2. **A CPU-only, trace-driven simulator** (`v1sim/`) that replays session
    traces on a virtual clock (paper §3, Algorithm 3) through vLLM v1's real
-   scheduler and KV cache manager. **This is the current focus (milestone
-   M2).** The spec is `project_docs/03_simulator_design.md`.
+   scheduler and KV cache manager. **M2 is done (S0-S6, session 4).** The
+   spec and its outcome are in `project_docs/03_simulator_design.md` (§7.1).
 3. **Pluggable eviction in the v1 `BlockPool`** (LFU, then UniCache). **Not
    started; do not begin until M2 is done.** See
    `project_docs/04_eviction_policy_design.md`.
@@ -52,7 +52,9 @@ Reviewed and fixed on 2026-12-03 (session 3); full rationale in doc 03 §1.
   weights, no KV tensors. Fallback only if the S0 spike fails: a
   `UniProcExecutor` subclass with a dummy 1-layer model.
 - **No mode B** (real sampler with `trace_decode_token_ids`) in M2.
-- **Defaults reproduce v0's experimental setup:** block size 8, chunked
+- **Block size is a multiple of 32 (default 32).** User decision,
+  2026-12-03, session 4; replaces v0's block size 8 (doc 03 D10).
+- **Defaults otherwise reproduce v0's experimental setup:** chunked
   prefill off, prefill time from the full prompt, v0's arrival process and
   seeds, v0's trace and task-config formats. v1-native behaviour sits behind
   flags.
@@ -114,11 +116,16 @@ Reviewed and fixed on 2026-12-03 (session 3); full rationale in doc 03 §1.
 source .venv/bin/activate
 export VLLM_ENABLE_V1_MULTIPROCESSING=0
 python -m v1sim.run --task-config UniCache/demo/tasks_config.yaml --num-blocks 10000
+python -m v1sim.check results/<run_dir>          # independent validator
+python -m v1sim.sweep --task-config ... --num-blocks 74 100 ... --out DIR
 python -m pytest v1sim/tests -q
 ```
 
-(`v1sim` does not exist until M2 step S5; `python poc.py` is the setup smoke
-test.)
+Full usage, output formats and how to reproduce the results:
+`project_docs/06_running_the_simulator.md`.
+
+(`python poc.py` is the setup smoke test. Results go to
+`results/{num_blocks}_lru_{timestamp}/`.)
 
 Inputs:
 

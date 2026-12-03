@@ -1,0 +1,11 @@
+tasks:
+- data_path: ./demo/ShareGPT_cleaned_valid_session_data_head20.jsonl
+  lambda_rate: 1
+  max_record: 20
+  max_trace_duration: 1800
+  mu: 0
+  name: ShareGPT-Multi-Turn
+  seed: 42
+  sigma: 0
+  task_id: 0
+  task_type: null
